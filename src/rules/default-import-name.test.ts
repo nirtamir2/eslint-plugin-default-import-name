@@ -40,6 +40,18 @@ run({
       errors: [{ messageId: "unmatchedDefaultImportName" }],
     },
     {
+      description: "Keep __proto__ shorthand as an own property",
+      code: ts`
+        import __proto__ from "./settings";
+        const obj = { __proto__: null, __proto__ };
+      `,
+      output: ts`
+        import settings from "./settings";
+        const obj = { __proto__: null, ["__proto__"]: settings };
+      `,
+      errors: [{ messageId: "unmatchedDefaultImportName" }],
+    },
+    {
       description: "Allow Unicode identifiers",
       code: ts`
         import value from "./café.js";
@@ -267,6 +279,48 @@ run({
       ],
     },
     {
+      description: "Ignore property names, export aliases and unrelated scopes",
+      code: ts`
+        import account from "./user";
+        const obj = { user: account };
+        export { account as user };
+        const read = (user) => user.name;
+        console.log(obj.user);
+      `,
+      output: ts`
+        import user from "./user";
+        const obj = { user: user };
+        export { user as user };
+        const read = (user) => user.name;
+        console.log(obj.user);
+      `,
+      errors: [{ messageId: "unmatchedDefaultImportName" }],
+    },
+    {
+      description: "Avoid shadowing a renamed reference inside a nested scope",
+      code: ts`
+        import account from "./user";
+        const read = (user) => () => [user, account];
+      `,
+      output: ts`
+        import user_1 from "./user";
+        const read = (user) => () => [user, user_1];
+      `,
+      errors: [{ messageId: "unmatchedDefaultImportName" }],
+    },
+    {
+      description: "Avoid capturing an existing global reference",
+      code: ts`
+        import request from "./fetch";
+        const load = () => fetch(request.url);
+      `,
+      output: ts`
+        import fetch_1 from "./fetch";
+        const load = () => fetch(fetch_1.url);
+      `,
+      errors: [{ messageId: "unmatchedDefaultImportName" }],
+    },
+    {
       description: "Should handle import name conflicts",
       code: ts`
         import account from "./user";
@@ -392,7 +446,7 @@ run({
           messageId: "unmatchedDefaultImportName",
           data: {
             fileName: "user",
-            expectedImportName: "user",
+            expectedImportName: "user_1",
             actualImportName: "b",
           },
         },
@@ -653,6 +707,51 @@ run({
   ],
 });
 
+// Exercise ESLint's own scope manager with its default parser.
+run({
+  name: RULE_NAME,
+  rule: defaultImportName,
+  languageOptions: { parserOptions: { ecmaFeatures: { jsx: true } } },
+  invalid: [
+    {
+      description:
+        "Ignore JSX attribute and member names when renaming a component",
+      code: tsx`
+        import B from "./A.jsx";
+        const view = (
+          <B A={B}>
+            <Other.A />
+          </B>
+        );
+      `,
+      output: tsx`
+        import A from "./A.jsx";
+        const view = (
+          <A A={A}>
+            <Other.A />
+          </A>
+        );
+      `,
+      errors: [{ messageId: "unmatchedDefaultImportName" }],
+    },
+    {
+      description: "Reserve distinct names for imports fixed in the same pass",
+      code: ts`
+        import a from "./user";
+        import b from "./other/user";
+      `,
+      output: ts`
+        import user from "./user";
+        import user_1 from "./other/user";
+      `,
+      errors: [
+        { messageId: "unmatchedDefaultImportName" },
+        { messageId: "unmatchedDefaultImportName" },
+      ],
+    },
+  ],
+});
+
 // JSX specific tests
 run({
   name: RULE_NAME,
@@ -854,6 +953,28 @@ run({
     parser: astroEslintParser,
   },
   invalid: [
+    {
+      description: "Keep Astro shorthand prop names when renaming their values",
+      code: astro`---
+import logo from "./avatar.svg";
+---
+
+<Card {logo} />
+<Card { logo } />
+<Card icon={logo} />
+{items.map(logo => <Card {logo} />)}
+`,
+      output: astro`---
+import avatarSrc from "./avatar.svg";
+---
+
+<Card logo={avatarSrc} />
+<Card logo={ avatarSrc } />
+<Card icon={avatarSrc} />
+{items.map(logo => <Card {logo} />)}
+`,
+      errors: [{ messageId: "unmatchedDefaultImportName" }],
+    },
     {
       description: "Astro",
       code: astro`---

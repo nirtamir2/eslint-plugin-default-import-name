@@ -1,5 +1,4 @@
 import type { TSESLint, TSESTree } from "@typescript-eslint/utils";
-import { AST_NODE_TYPES, AST_TOKEN_TYPES } from "@typescript-eslint/utils";
 import reservedIdentifiers from "reserved-identifiers";
 import { camelCase, flatCase, pascalCase, snakeCase } from "scule";
 import { evaluateStringTemplate } from "../string-template-parser";
@@ -25,17 +24,17 @@ const bindingName = /^[$_\p{ID_Start}][$\u200C\u200D\p{ID_Continue}]*$/u;
 // Some scope managers only record a JSX reference for the opening tag.
 function getClosingReference(identifier: TSESTree.JSXIdentifier) {
   let tag: TSESTree.JSXIdentifier | TSESTree.JSXMemberExpression = identifier;
-  while (tag.parent.type === AST_NODE_TYPES.JSXMemberExpression) {
+  while (tag.parent.type === "JSXMemberExpression") {
     tag = tag.parent;
   }
-  if (tag.parent.type !== AST_NODE_TYPES.JSXOpeningElement) {
+  if (tag.parent.type !== "JSXOpeningElement") {
     return;
   }
   let closing = tag.parent.parent.closingElement?.name;
-  while (closing?.type === AST_NODE_TYPES.JSXMemberExpression) {
+  while (closing?.type === "JSXMemberExpression") {
     closing = closing.object;
   }
-  return closing?.type === AST_NODE_TYPES.JSXIdentifier ? closing : undefined;
+  return closing?.type === "JSXIdentifier" ? closing : undefined;
 }
 
 function getReplacement(
@@ -43,11 +42,13 @@ function getReplacement(
   name: string,
 ): string {
   const { parent, range } = identifier;
-  if (parent.type === AST_NODE_TYPES.Property && parent.shorthand) {
+  if (parent.type === "Property" && parent.shorthand) {
+    // A non-computed __proto__ key would set the object's prototype.
+    if (identifier.name === "__proto__") return `["__proto__"]: ${name}`;
     return `${identifier.name}: ${name}`;
   }
   if (
-    parent.type === AST_NODE_TYPES.ExportSpecifier &&
+    parent.type === "ExportSpecifier" &&
     parent.exported.range[0] === range[0]
   ) {
     return `${name} as ${identifier.name}`;
@@ -129,21 +130,16 @@ function getFileNameWithoutExtension(fileName: string): string {
     : fileName;
 }
 
-function getExpectedImportNameWithoutConflicts({
-  context,
-  actualImportName,
+function getPreferredName({
   sourceImport,
   fileName,
   importPathRegexToTemplate,
 }: {
-  context: TSESLint.RuleContext<MessageIds, Options>;
-  actualImportName: string;
   sourceImport: string;
   fileName: string;
   importPathRegexToTemplate: ImportPathRegexToTemplateConfig;
 }): string {
   const fileNameWithoutExtension = getFileNameWithoutExtension(fileName);
-  let expectedImportName = fileNameWithoutExtension;
 
   // Apply importPathRegexToTemplate if provided
   for (const [regex, snippet] of Object.entries(
@@ -151,37 +147,43 @@ function getExpectedImportNameWithoutConflicts({
   ).toReversed()) {
     try {
       if (new RegExp(regex).test(sourceImport)) {
-        const transformedName = transformSnippetText(
-          snippet,
-          fileNameWithoutExtension,
-        );
-        expectedImportName = transformedName;
-        break;
+        return transformSnippetText(snippet, fileNameWithoutExtension);
       }
     } catch (error) {
       console.warn(`Failed to apply regex pattern: ${regex}`, error);
     }
   }
 
-  // Handle naming conflicts
-  const existingVariables = new Set(
-    context.sourceCode.ast.tokens
-      .filter(
-        (token) =>
-          (token.type === AST_TOKEN_TYPES.Identifier ||
-            token.type === AST_TOKEN_TYPES.JSXIdentifier) &&
-          token.value !== actualImportName,
-      )
-      .map((token) => token.value),
-  );
+  return fileNameWithoutExtension;
+}
 
-  let newImportName = expectedImportName;
+function isShadowed(binding: TSESLint.Scope.Variable, name: string): boolean {
+  // Only scopes between a reference and its import can capture the new name.
+  return binding.references.some(({ from }) => {
+    let scope: TSESLint.Scope.Scope | null = from;
+    while (scope && scope !== binding.scope) {
+      if (scope.set.has(name)) return true;
+      scope = scope.upper;
+    }
+    return false;
+  });
+}
+
+function getAvailableName(
+  preferredName: string,
+  binding: TSESLint.Scope.Variable,
+  usedNames: ReadonlySet<string>,
+): string {
+  let name = preferredName;
   let suffix = 1;
-  while (existingVariables.has(newImportName)) {
-    newImportName = `${expectedImportName}_${suffix}`;
+  while (
+    name !== binding.name &&
+    (usedNames.has(name) || isShadowed(binding, name))
+  ) {
+    name = `${preferredName}_${suffix}`;
     suffix++;
   }
-  return newImportName;
+  return name;
 }
 
 export default createEslintRule<Options, MessageIds>({
@@ -237,6 +239,20 @@ export default createEslintRule<Options, MessageIds>({
       defaultIgnoredSourceRegexes;
 
     const ignoredSourceRegexes = new Set(configExcludedRegexes);
+    const namesByScope = new Map<TSESLint.Scope.Scope, Set<string>>();
+
+    function getUsedNames(scope: TSESLint.Scope.Scope) {
+      let names = namesByScope.get(scope);
+      if (!names) {
+        names = new Set(scope.set.keys());
+        // A new import must not capture references to globals or outer bindings.
+        for (const { identifier } of scope.through) {
+          names.add(identifier.name);
+        }
+        namesByScope.set(scope, names);
+      }
+      return names;
+    }
 
     return {
       ImportDeclaration(node) {
@@ -260,27 +276,37 @@ export default createEslintRule<Options, MessageIds>({
         }
 
         const defaultImport = node.specifiers.find(
-          (specifier) =>
-            specifier.type === AST_NODE_TYPES.ImportDefaultSpecifier,
+          (specifier) => specifier.type === "ImportDefaultSpecifier",
         );
         if (defaultImport == null) {
           return;
         }
         const actualImportName = defaultImport.local.name;
 
-        const expectedImportName = getExpectedImportNameWithoutConflicts({
-          context,
-          actualImportName,
+        const preferredName = getPreferredName({
           sourceImport,
           fileName,
           importPathRegexToTemplate,
         });
 
         if (
-          actualImportName !== expectedImportName &&
-          bindingName.test(expectedImportName) &&
-          !reservedNames.has(expectedImportName)
+          actualImportName === preferredName ||
+          !bindingName.test(preferredName) ||
+          reservedNames.has(preferredName)
         ) {
+          return;
+        }
+        const [binding] =
+          context.sourceCode.getDeclaredVariables(defaultImport);
+        if (!binding) return;
+
+        const usedNames = getUsedNames(binding.scope);
+        const expectedImportName = getAvailableName(
+          preferredName,
+          binding,
+          usedNames,
+        );
+        if (actualImportName !== expectedImportName) {
           context.report({
             node,
             messageId: "unmatchedDefaultImportName",
@@ -290,21 +316,15 @@ export default createEslintRule<Options, MessageIds>({
               expectedImportName,
             },
             fix(fixer) {
-              const [binding] =
-                context.sourceCode.getDeclaredVariables(defaultImport);
-              if (!binding) {
-                return null;
-              }
               const identifiers = new Set<
                 TSESTree.Identifier | TSESTree.JSXIdentifier
               >([defaultImport.local]);
               for (const { identifier } of binding.references) {
                 identifiers.add(identifier);
-                if (identifier.type === AST_NODE_TYPES.JSXIdentifier) {
+                if (identifier.type === "JSXIdentifier") {
                   // A lowercase tag resolves to an intrinsic element in JSX.
                   if (
-                    identifier.parent.type ===
-                      AST_NODE_TYPES.JSXOpeningElement &&
+                    identifier.parent.type === "JSXOpeningElement" &&
                     intrinsicTag.test(expectedImportName)
                   ) {
                     return null;
@@ -315,12 +335,26 @@ export default createEslintRule<Options, MessageIds>({
                   }
                 }
               }
-              return Array.from(identifiers, (identifier) =>
-                fixer.replaceText(
+              // Other imports can be fixed in the same pass.
+              usedNames.add(expectedImportName);
+              return [...identifiers].flatMap((identifier) => {
+                const replacement = fixer.replaceText(
                   identifier,
                   getReplacement(identifier, expectedImportName),
-                ),
-              );
+                );
+                const { parent } = identifier;
+                // Astro adds this attribute node outside the standard JSX types.
+                if (
+                  parent.type === "JSXExpressionContainer" &&
+                  (parent.parent.type as string) === "AstroShorthandAttribute"
+                ) {
+                  return [
+                    fixer.insertTextBefore(parent, `${identifier.name}=`),
+                    replacement,
+                  ];
+                }
+                return replacement;
+              });
             },
           });
         }
