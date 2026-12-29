@@ -40,6 +40,18 @@ run({
       errors: [{ messageId: "unmatchedDefaultImportName" }],
     },
     {
+      description: "Keep __proto__ shorthand as an own property",
+      code: ts`
+        import __proto__ from "./settings";
+        const obj = { __proto__: null, __proto__ };
+      `,
+      output: ts`
+        import settings from "./settings";
+        const obj = { __proto__: null, ["__proto__"]: settings };
+      `,
+      errors: [{ messageId: "unmatchedDefaultImportName" }],
+    },
+    {
       description: "Allow Unicode identifiers",
       code: ts`
         import value from "./café.js";
@@ -941,6 +953,28 @@ run({
     parser: astroEslintParser,
   },
   invalid: [
+    {
+      description: "Keep Astro shorthand prop names when renaming their values",
+      code: astro`---
+import logo from "./avatar.svg";
+---
+
+<Card {logo} />
+<Card { logo } />
+<Card icon={logo} />
+{items.map(logo => <Card {logo} />)}
+`,
+      output: astro`---
+import avatarSrc from "./avatar.svg";
+---
+
+<Card logo={avatarSrc} />
+<Card logo={ avatarSrc } />
+<Card icon={avatarSrc} />
+{items.map(logo => <Card {logo} />)}
+`,
+      errors: [{ messageId: "unmatchedDefaultImportName" }],
+    },
     {
       description: "Astro",
       code: astro`---

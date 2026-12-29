@@ -43,6 +43,8 @@ function getReplacement(
 ): string {
   const { parent, range } = identifier;
   if (parent.type === "Property" && parent.shorthand) {
+    // A non-computed __proto__ key would set the object's prototype.
+    if (identifier.name === "__proto__") return `["__proto__"]: ${name}`;
     return `${identifier.name}: ${name}`;
   }
   if (
@@ -335,12 +337,24 @@ export default createEslintRule<Options, MessageIds>({
               }
               // Other imports can be fixed in the same pass.
               usedNames.add(expectedImportName);
-              return Array.from(identifiers, (identifier) =>
-                fixer.replaceText(
+              return [...identifiers].flatMap((identifier) => {
+                const replacement = fixer.replaceText(
                   identifier,
                   getReplacement(identifier, expectedImportName),
-                ),
-              );
+                );
+                const { parent } = identifier;
+                // Astro adds this attribute node outside the standard JSX types.
+                if (
+                  parent.type === "JSXExpressionContainer" &&
+                  (parent.parent.type as string) === "AstroShorthandAttribute"
+                ) {
+                  return [
+                    fixer.insertTextBefore(parent, `${identifier.name}=`),
+                    replacement,
+                  ];
+                }
+                return replacement;
+              });
             },
           });
         }
