@@ -8,6 +8,9 @@ importers:
 
   .:
     dependencies:
+      reserved-identifiers:
+        specifier: ^1.2.0
+        version: 1.2.0
       scule:
         specifier: ^1.3.0
         version: 1.3.0

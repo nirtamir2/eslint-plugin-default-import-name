@@ -8,6 +8,49 @@ run({
   name: RULE_NAME,
   rule: defaultImportName,
   invalid: [
+    {
+      description:
+        "Keep exported names, shorthand keys and unrelated identifiers",
+      code: ts`
+        import foo from "./my-thing.js";
+        const data = { foo: 1 };
+        export { foo, foo as alias };
+        export const o = { foo, [foo]: foo };
+        export const prop = data.foo;
+        function read(foo) {
+          return { foo };
+        }
+        function use() {
+          return foo;
+        }
+      `,
+      output: ts`
+        import myThing from "./my-thing.js";
+        const data = { foo: 1 };
+        export { myThing as foo, myThing as alias };
+        export const o = { foo: myThing, [myThing]: myThing };
+        export const prop = data.foo;
+        function read(foo) {
+          return { foo };
+        }
+        function use() {
+          return myThing;
+        }
+      `,
+      errors: [{ messageId: "unmatchedDefaultImportName" }],
+    },
+    {
+      description: "Allow Unicode identifiers",
+      code: ts`
+        import value from "./café.js";
+        value();
+      `,
+      output: ts`
+        import café from "./café.js";
+        café();
+      `,
+      errors: [{ messageId: "unmatchedDefaultImportName" }],
+    },
     // Basic file name matching tests
     {
       description: "Should rename import to match .astro file name",
@@ -488,6 +531,18 @@ run({
     },
   ],
   valid: [
+    {
+      description: "Skip names that cannot be used for a module binding",
+      code: ts`
+        import fallback from "./default.js";
+        import model from "./class.js";
+        import first from "./1st-thing.js";
+        import page from "./404.tsx";
+        import evaluate from "./eval.js";
+        import args from "./arguments.js";
+        import wait from "./await.js";
+      `,
+    },
     // Basic valid cases
     {
       description: "Should accept correct import name for .astro file",
@@ -613,6 +668,39 @@ run({
     },
   },
   invalid: [
+    {
+      description: "Keep JSX attributes, member properties and shadowed names",
+      code: tsx`
+        import B from "~/A.astro";
+        <B B={B}>
+          <B.Item></B.Item>
+          <Other.B />
+        </B>;
+        function render(B) {
+          return <B />;
+        }
+      `,
+      output: tsx`
+        import A from "~/A.astro";
+        <A B={A}>
+          <A.Item></A.Item>
+          <Other.B />
+        </A>;
+        function render(B) {
+          return <B />;
+        }
+      `,
+      errors: [{ messageId: "unmatchedDefaultImportName" }],
+    },
+    {
+      description: "Do not turn a JSX component into an intrinsic element",
+      code: tsx`
+        import Widget from "./widget.js";
+        <Widget />;
+      `,
+      output: null,
+      errors: [{ messageId: "unmatchedDefaultImportName" }],
+    },
     {
       description: "Should rename JSX component imports and usages",
       code: tsx`
