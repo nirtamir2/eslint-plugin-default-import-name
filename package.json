@@ -69,7 +69,7 @@
     "typecheck": "tsc --noEmit"
   },
   "peerDependencies": {
-    "eslint": "*"
+    "eslint": ">=10.0.0"
   },
   "dependencies": {
     "reserved-identifiers": "^1.2.0",

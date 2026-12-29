@@ -48,6 +48,8 @@ The plugin automatically applies these conventions:
 
 ## Installation
 
+Requires ESLint 10 or later.
+
 ```shell
 pnpm add -D eslint-plugin-default-import-name
 ```
